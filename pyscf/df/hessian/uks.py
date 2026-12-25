@@ -138,9 +138,7 @@ def make_h1(hessobj, mo_coeff, mo_occ, chkfile=None, atmlst=None, verbose=None):
 class Hessian(uks_hess.Hessian):
     '''Non-relativistic UKS hessian.
 
-    A single unscaled VV10 term is supported. Its energy curvature at fixed
-    density uses a fixed grid, while its Fock derivative includes grid motion.
-    Full grid response is not implemented for this CPU Hessian.
+    Grid response is not implemented for this CPU Hessian.
     Setting grid_response=True raises NotImplementedError.
     '''
 

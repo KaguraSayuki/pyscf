@@ -707,7 +707,7 @@ class KnownValues(unittest.TestCase):
     def test_uks_nlc_derivatives(self):
         mol = gto.M(atom='H 0 0 0; H 0 0 1.4; H .45 2.4 -.3', unit='Bohr',
                     spin=1, basis='6-31g', verbose=0)
-        mf = dft.UKS(mol, xc='wb97m-v')
+        mf = dft.UKS(mol, xc='0.5*wb97m-v')
         mf.grids.level = 0
         mf.nlcgrids.atom_grid = (10, 14)
         mf.small_rho_cutoff = 0
@@ -718,7 +718,7 @@ class KnownValues(unittest.TestCase):
         # energy curvature and moves it with the atoms for the Fock derivative.
         dm = mf.make_rdm1().sum(axis=0)
         eps = 1e-4
-        energies, potentials = [], []
+        energies, moving_energies, potentials = [], [], []
         for sign in (-1, 0, 1):
             coords = mol.atom_coords()
             coords[2, 1] += sign * eps
@@ -728,11 +728,19 @@ class KnownValues(unittest.TestCase):
                 grids = dft.gen_grid.Grids(m)
                 grids.atom_grid = mf.nlcgrids.atom_grid
                 grids.build()
-                potentials.append(mf._numint.nr_nlc_vxc(m, grids, mf.xc, dm)[2])
+                _, e, v = mf._numint.nr_nlc_vxc(m, grids, mf.xc, dm)
+                moving_energies.append(e)
+                potentials.append(v)
         e2 = (energies[0] - 2*energies[1] + energies[2]) / eps**2
         v1 = (potentials[1] - potentials[0]) / (2*eps)
 
-        # Subtract at the same orbitals to isolate the two VV10 terms.
+        # Subtract at the same orbitals to isolate the VV10 terms.
+        for response, values in ((False, energies), (True, moving_energies)):
+            g = mf.nuc_grad_method().set(grid_response=response).kernel()
+            g0 = mf.copy().set(nlc=0).nuc_grad_method().set(grid_response=response).kernel()
+            ref = (values[-1] - values[0]) / (2*eps)
+            self.assertAlmostEqual(g[2, 1] - g0[2, 1], ref, delta=1e-9)
+
         for ks in (mf, mf.density_fit()):
             with self.subTest(method=type(ks).__name__):
                 h = ks.Hessian()
@@ -780,9 +788,21 @@ class KnownValues(unittest.TestCase):
 
     def test_scaled_nlc_hessian(self):
         mf = self.make_nlc_reference()
-        mf.xc = '0.5*wb97x-v'
-        with self.assertRaisesRegex(NotImplementedError, 'Scaled NLC'):
-            mf.Hessian().partial_hess_elec()
+        scaled = mf.copy().set(xc='0.5*wb97x-v')
+        for deriv in (_get_enlc_deriv2, _get_vnlc_deriv1):
+            ref = deriv(mf.Hessian(), mf.mo_coeff, mf.mo_occ, 2000)
+            actual = deriv(scaled.Hessian(), mf.mo_coeff, mf.mo_occ, 2000)
+            np.testing.assert_allclose(actual, 0.5 * ref, atol=1e-12, rtol=0)
+
+        # Differentiate the scaled VV10 potential with respect to the density.
+        dm = mf.make_rdm1()
+        dm1 = np.eye(mf.mol.nao)
+        eps = 1e-5
+        v = [scaled._numint.nr_nlc_vxc(mf.mol, mf.nlcgrids, scaled.xc, dm + s * eps * dm1)[2]
+             for s in (-1, 1)]
+        resp = scaled.gen_response(hermi=1)(dm1)
+        resp0 = scaled.gen_response(hermi=1, with_nlc=False)(dm1)
+        np.testing.assert_allclose(resp - resp0, (v[1] - v[0]) / (2*eps), atol=1e-9, rtol=0)
 
     def test_numerical_energy_curvature(self):
         mf = self.make_nlc_reference()
