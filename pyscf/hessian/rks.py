@@ -887,19 +887,11 @@ def contract_d2rhodAdB_d2gammadAdB(d3mu_dr3, d2mu_dr2, dmu_dr, mu, drho_dr, dm0,
 
     return d2e_rho_dAdB + 2 * d2e_gamma_dAdB
 
-def _get_enlc_deriv2(hessobj, mo_coeff, mo_occ, max_memory):
-    """
-        Equation notation follows:
-        Liang J, Feng X, Liu X, Head-Gordon M. Analytical harmonic vibrational frequencies with
-        VV10-containing density functionals: Theory, efficient implementation, and
-        benchmark assessments. J Chem Phys. 2023 May 28;158(20):204109. doi: 10.1063/5.0152838.
-    """
-
-    mol = hessobj.mol
-    mf = hessobj.base
-
-    mocc = mo_coeff[:,mo_occ>0]
-    dm0 = 2 * mocc @ mocc.T
+def _nlc_deriv_inputs(mf, mo_coeff, mo_occ):
+    '''Total AO density, grid and VV10 parameters for the nuclear derivatives.'''
+    dm0 = mf.make_rdm1(mo_coeff, mo_occ)
+    if dm0.ndim == 3:
+        dm0 = dm0[0] + dm0[1]
 
     grids = mf.nlcgrids
     if grids.coords is None:
@@ -913,6 +905,21 @@ def _get_enlc_deriv2(hessobj, mo_coeff, mo_occ, max_memory):
     if len(nlc_coefs) != 1:
         raise NotImplementedError('Additive NLC')
     nlc_pars, fac = nlc_coefs[0]
+    if fac != 1:
+        raise NotImplementedError('Scaled NLC')
+    return dm0, grids, nlc_pars
+
+def _get_enlc_deriv2(hessobj, mo_coeff, mo_occ, max_memory):
+    """
+        Equation notation follows:
+        Liang J, Feng X, Liu X, Head-Gordon M. Analytical harmonic vibrational frequencies with
+        VV10-containing density functionals: Theory, efficient implementation, and
+        benchmark assessments. J Chem Phys. 2023 May 28;158(20):204109. doi: 10.1063/5.0152838.
+    """
+
+    mol = hessobj.mol
+    mf = hessobj.base
+    dm0, grids, nlc_pars = _nlc_deriv_inputs(mf, mo_coeff, mo_occ)
 
     kappa_prefactor = nlc_pars[0] * 1.5 * numpy.pi * (9 * numpy.pi)**(-1.0/6.0)
     C_in_omega = nlc_pars[1]
@@ -1298,21 +1305,7 @@ def _get_vnlc_deriv1(hessobj, mo_coeff, mo_occ, max_memory):
     mf = hessobj.base
     natm = mol.natm
 
-    mocc = mo_coeff[:,mo_occ>0]
-    dm0 = 2 * mocc @ mocc.T
-
-    grids = mf.nlcgrids
-    if grids.coords is None:
-        grids.build()
-
-    if mf._numint.is_nlc(mf.xc):
-        xc_code = mf.xc
-    else:
-        xc_code = mf.nlc
-    nlc_coefs = mf._numint.nlc_coeff(xc_code)
-    if len(nlc_coefs) != 1:
-        raise NotImplementedError('Additive NLC')
-    nlc_pars, fac = nlc_coefs[0]
+    dm0, grids, nlc_pars = _nlc_deriv_inputs(mf, mo_coeff, mo_occ)
 
     kappa_prefactor = nlc_pars[0] * 1.5 * numpy.pi * (9 * numpy.pi)**(-1.0/6.0)
     C_in_omega = nlc_pars[1]
@@ -2236,7 +2229,9 @@ def _check_mgga_grids(grids):
 class Hessian(rhf_hess.HessianBase):
     '''Non-relativistic RKS hessian.
 
-    Grid response is not implemented for this CPU Hessian.
+    A single unscaled VV10 term is supported. Its energy curvature at fixed
+    density uses a fixed grid, while its Fock derivative includes grid motion.
+    Full grid response is not implemented for this CPU Hessian.
     Setting grid_response=True raises NotImplementedError.
     '''
 
